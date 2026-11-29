@@ -3395,20 +3395,45 @@ async function processarFinalizarVenda(tipoEnvio) {
 });
   if (formaPagto === 'Fiado') {
     let prazoFiado = document.getElementById('venda-fiado-prazo').value;
-    let clienteExistente = clientes.find(c => c.nome.toLowerCase() === nomeClienteInput.toLowerCase());
-    if (clienteExistente) {
-      clienteExistente.debito = parseFloat(clienteExistente.debito || 0) + totalCarrinho;
-      if (zapClienteInput) clienteExistente.telefone = zapClienteInput;
-      if (prazoFiado) clienteExistente.prazoPagamento = prazoFiado;
-    } else {
-      clientes.push({ id: Date.now(), nome: nomeClienteInput, telefone: zapClienteInput, debito: totalCarrinho, prazoPagamento: prazoFiado || '' });
-    }
-    persistirDadosCompletos();
-    clientes.forEach(c => {
-      if (user && empresaIdDest) {
-        db.collection("empresas").doc(empresaIdDest).collection("clientes").doc(String(c.id)).set(c, { merge: true });
+    let idxCliente = -1;
+    if (typeof clienteAtualVenda !== 'undefined' && clienteAtualVenda && clienteAtualVenda.id) {
+      const nomeVinculado = String(clienteAtualVenda.nome || '').trim().toLowerCase();
+      if (!nomeVinculado || nomeVinculado === nomeClienteInput.toLowerCase()) {
+        idxCliente = obterIndiceMestreCliente(clienteAtualVenda.id);
       }
-    });
+    }
+    if (idxCliente === -1) {
+      idxCliente = obterIndiceMestreCliente(nomeClienteInput);
+    }
+
+    let clienteAlvo = null;
+    if (idxCliente !== -1 && clientes[idxCliente]) {
+      clienteAlvo = clientes[idxCliente];
+      clienteAlvo.debito = parseFloat(clienteAlvo.debito || 0) + totalCarrinho;
+      if (zapClienteInput) clienteAlvo.telefone = zapClienteInput;
+      if (prazoFiado) clienteAlvo.prazoPagamento = prazoFiado;
+    } else {
+      const novoIdCanonico = String(Date.now());
+      clienteAlvo = {
+        id: novoIdCanonico,
+        nome: nomeClienteInput,
+        telefone: zapClienteInput,
+        debito: totalCarrinho,
+        prazoPagamento: prazoFiado || ''
+      };
+      clientes.push(clienteAlvo);
+    }
+
+    const docIdCanonico = (clienteAlvo.id !== undefined && clienteAlvo.id !== null && String(clienteAlvo.id).trim() !== '')
+      ? String(clienteAlvo.id).trim()
+      : String(Date.now());
+    clienteAlvo.id = docIdCanonico;
+
+    persistirDadosCompletos();
+
+    if (user && empresaIdDest && docIdCanonico) {
+      db.collection("empresas").doc(empresaIdDest).collection("clientes").doc(docIdCanonico).set({ ...clienteAlvo, id: docIdCanonico }, { merge: true });
+    }
     exibirToastIntegracaoFiado(nomeClienteInput, totalCarrinho);
   }
   let vendaReg = {

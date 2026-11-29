@@ -1014,7 +1014,7 @@ function iniciarListenersTempoReal(empresaId) {
   unsubscribeClientes = db.collection("empresas").doc(empresaId).collection("clientes")
     .onSnapshot((snapshot) => {
       let clientesRemotos = [];
-      snapshot.forEach(doc => clientesRemotos.push(doc.data()));
+      snapshot.forEach(doc => clientesRemotos.push({ ...doc.data(), id: doc.id }));
       clientes = clientesRemotos;
       localStorage.setItem('crm_clientes', JSON.stringify(clientes));
       renderAba();
@@ -1974,7 +1974,7 @@ async function puxarDadosIniciaisDaEmpresa(empresaId) {
     // 3. Carrega Clientes/Fiados Unificados
     let snapClientes = await db.collection("empresas").doc(empresaId).collection("clientes").get();
     let clientesCarregados = [];
-    snapClientes.forEach(doc => clientesCarregados.push(doc.data()));
+    snapClientes.forEach(doc => clientesCarregados.push({ ...doc.data(), id: doc.id }));
     clientes = clientesCarregados;
     
     // 4. Carrega Vendas Unificadas do Caixa Master
@@ -4353,7 +4353,18 @@ function renderizarListaClientesCards(lista) {
   if (!box) return;
   const hojeStr = new Date().toISOString().split('T')[0];
   box.innerHTML = lista.map(c => {
-    let idxReal = clientes.findIndex(cli => cli.id === c.id);
+    const chaveCli =
+  (c.id !== undefined && c.id !== null && String(c.id).trim() !== '')
+    ? String(c.id).trim()
+    : String(c.nome || '').trim();
+
+const chaveEscapada = chaveCli
+  .replace(/\\/g, '\\\\')
+  .replace(/'/g, "\\'")
+  .replace(/"/g, '&quot;');
+
+const idInputDom =
+  'abatimento-val-' + encodeURIComponent(chaveCli);
     let temDebito = c.debito > 0;
     let ehAtrasado = temDebito && c.prazoPagamento && c.prazoPagamento <= hojeStr;
     return `
@@ -4368,22 +4379,33 @@ function renderizarListaClientesCards(lista) {
           </span>
         </div>
         <div class="grid grid-cols-2 gap-2 pt-1 border-t">
-          <button onclick="enviarLembreteCobrancaZap(${idxReal})" class="bg-green-600 text-white font-bold py-2 px-2 rounded-xl text-xs shadow"><i class="fa-brands fa-whatsapp"></i> Enviar Zap</button>
-          <button onclick="abrirModalEditarCliente(${idxReal})" class="bg-teal-50 text-teal-800 border border-teal-300 font-bold py-2 px-2 rounded-xl text-xs">Editar</button>
+          <button onclick="enviarLembreteCobrancaZap('${chaveEscapada}')" class="bg-green-600 text-white font-bold py-2 px-2 rounded-xl text-xs shadow"><i class="fa-brands fa-whatsapp"></i> Enviar Zap</button>
+          <button onclick="abrirModalEditarCliente('${chaveEscapada}')" class="bg-teal-50 text-teal-800 border border-teal-300 font-bold py-2 px-2 rounded-xl text-xs">Editar</button>
         </div>
         ${temDebito ? `
           <div class="flex gap-1.5 pt-1 items-center bg-slate-50 p-2 rounded-xl border">
-            <input type="number" step="0.01" id="abatimento-val-${idxReal}" placeholder="Abater R$" class="w-full p-2 border rounded-lg text-xs bg-white font-bold">
-            <button onclick="abaterDebitoCliente(${idxReal})" class="bg-teal-600 text-white font-extrabold px-3 py-2 rounded-lg text-xs">Abater</button>
+            <input type="number" step="0.01" id="${idInputDom}" placeholder="Abater R$" class="w-full p-2 border rounded-lg text-xs bg-white font-bold">
+            <button onclick="abaterDebitoCliente('${chaveEscapada}')" class="bg-teal-600 text-white font-extrabold px-3 py-2 rounded-lg text-xs">Abater</button>
           </div>
         ` : ''}
       </div>
     `;
   }).join('');
 }
-function abrirModalEditarCliente(index) {
+function abrirModalEditarCliente(identificador) {
+  let index = -1;
+  if (typeof identificador === 'number' && Number.isInteger(identificador) && identificador >= 0 && identificador < clientes.length) {
+    index = identificador;
+  } else {
+    index = obterIndiceMestreCliente(identificador);
+  }
+  if (index === -1 || !clientes[index]) {
+    alert("⚠️ Cliente não encontrado ou atualizado recentemente. Atualize a lista e tente novamente.");
+    return;
+  }
   let c = clientes[index];
-  document.getElementById('edit-cli-index').value = index;
+  const chaveCli = (c.id !== undefined && c.id !== null && String(c.id).trim() !== '') ? String(c.id).trim() : String(c.nome || '').trim();
+  document.getElementById('edit-cli-index').value = chaveCli;
   document.getElementById('edit-cli-nome').value = c.nome;
   document.getElementById('edit-cli-telefone').value = c.telefone || '';
   document.getElementById('edit-cli-prazo').value = c.prazoPagamento || '';
@@ -4395,21 +4417,38 @@ function fecharModalEditarCliente() {
 async function salvarEdicaoCliente() {
   let vinculadoAtivo = await verificarIntegridadeVinculoAtivo();
   if (!vinculadoAtivo) return;
-  let idx = document.getElementById('edit-cli-index').value;
-  if (idx === "") return;
+  let chaveRef = String(document.getElementById('edit-cli-index').value || '').trim();
+  if (chaveRef === "") return;
+  let idx = obterIndiceMestreCliente(chaveRef);
+  if (idx === -1 || !clientes[idx]) {
+    alert("⚠️ O cliente em edição não foi localizado ou foi atualizado recentemente.");
+    return;
+  }
   let c = clientes[idx];
   c.nome = document.getElementById('edit-cli-nome').value.trim();
   c.telefone = document.getElementById('edit-cli-telefone').value.trim();
   c.prazoPagamento = document.getElementById('edit-cli-prazo').value;
+  const docIdCanonico = (c.id !== undefined && c.id !== null && String(c.id).trim() !== '') ? String(c.id).trim() : chaveRef;
+  c.id = docIdCanonico;
   persistirDadosCompletos();
   const user = auth.currentUser;
   let empresaIdDest = perfilNegocio.empresaId || user.uid;
-  if (user && empresaIdDest) db.collection("empresas").doc(empresaIdDest).collection("clientes").doc(String(c.id)).set(c, { merge: true });
+  if (user && empresaIdDest && docIdCanonico) db.collection("empresas").doc(empresaIdDest).collection("clientes").doc(docIdCanonico).set({ ...c, id: docIdCanonico }, { merge: true });
   fecharModalEditarCliente();
   alert("✅ Cliente atualizado!");
   renderAba();
 }
-function enviarLembreteCobrancaZap(index) {
+function enviarLembreteCobrancaZap(identificador) {
+  let index = -1;
+  if (typeof identificador === 'number' && Number.isInteger(identificador) && identificador >= 0 && identificador < clientes.length) {
+    index = identificador;
+  } else {
+    index = obterIndiceMestreCliente(identificador);
+  }
+  if (index === -1 || !clientes[index]) {
+    alert("⚠️ Cliente não encontrado ou atualizado recentemente. Atualize a lista e tente novamente.");
+    return;
+  }
   let c = clientes[index];
   if (!c.telefone) {
     alert("Cliente sem WhatsApp!");
@@ -4419,21 +4458,37 @@ function enviarLembreteCobrancaZap(index) {
   let numLimpo = c.telefone.replace(/\D/g, '');
   window.open(`https://api.whatsapp.com/send?phone=55${numLimpo}&text=${encodeURIComponent(texto)}`, '_blank');
 }
-async function abaterDebitoCliente(index) {
+async function abaterDebitoCliente(identificador) {
   let vinculadoAtivo = await verificarIntegridadeVinculoAtivo();
   if (!vinculadoAtivo) return;
-  const valInput = document.getElementById(`abatimento-val-${index}`);
+  let index = -1;
+  if (typeof identificador === 'number' && Number.isInteger(identificador) && identificador >= 0 && identificador < clientes.length) {
+    index = identificador;
+  } else {
+    index = obterIndiceMestreCliente(identificador);
+  }
+  if (index === -1 || !clientes[index]) {
+    alert("⚠️ Cliente não encontrado ou atualizado recentemente. Atualize a lista e tente novamente.");
+    return;
+  }
+  let cliente = clientes[index];
+  const docIdCanonico = (cliente.id !== undefined && cliente.id !== null && String(cliente.id).trim() !== '') ? String(cliente.id).trim() : String(identificador).trim();
+  const valInput = document.getElementById(`abatimento-val-${encodeURIComponent(String(identificador).trim())}`)
+    || document.getElementById(`abatimento-val-${encodeURIComponent(docIdCanonico)}`)
+    || document.getElementById(`abatimento-val-${identificador}`)
+    || document.getElementById(`abatimento-val-${docIdCanonico}`);
+  if (!valInput) return;
   const valorAbater = parseFloat(valInput.value);
   if (!valorAbater || valorAbater <= 0) {
     alert("Valor inválido!");
     return;
   }
-  let cliente = clientes[index];
   cliente.debito = Math.max(0, cliente.debito - valorAbater);
+  cliente.id = docIdCanonico;
   persistirDadosCompletos();
   const user = auth.currentUser;
   let empresaIdDest = perfilNegocio.empresaId || user.uid;
-  if (user && empresaIdDest) db.collection("empresas").doc(empresaIdDest).collection("clientes").doc(String(cliente.id)).set(cliente, { merge: true });
+  if (user && empresaIdDest && docIdCanonico) db.collection("empresas").doc(empresaIdDest).collection("clientes").doc(docIdCanonico).set({ ...cliente, id: docIdCanonico }, { merge: true });
   alert(`✅ Abatimento de R$ ${valorAbater.toFixed(2)} registrado!`);
   renderAba();
 }

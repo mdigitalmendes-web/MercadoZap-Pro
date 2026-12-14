@@ -920,31 +920,109 @@ document.addEventListener("visibilitychange", async () => {
     }
   }
 });
-  async function verificarIntegridadeVinculoAtivo() {
+  // ==========================================
+// SPRINT 2 - ONDA 1: GOVERNANÇA DE TENANT E ISOLAMENTO DE PERFIL
+// ==========================================
+function obterEmpresaIdAtiva() {
+  const user = (typeof auth !== 'undefined' && auth) ? auth.currentUser : null;
+  const empresaIdPerfil = (typeof perfilNegocio !== 'undefined' && perfilNegocio && perfilNegocio.empresaId)
+    ? String(perfilNegocio.empresaId).trim()
+    : '';
+  if (empresaIdPerfil) return empresaIdPerfil;
+  return user && user.uid ? String(user.uid).trim() : '';
+}
+
+function extrairPayloadCorporativoPerfil() {
+  const p = (typeof perfilNegocio !== 'undefined' && perfilNegocio) ? perfilNegocio : {};
+  const payload = {
+    nomeLoja: p.nomeLoja || 'Caixa Rápido Móvel Pro',
+    tipo: p.tipo || 'PF',
+    ramo: p.ramo || 'Produtos',
+    modoNegocio: p.modoNegocio || 'completo',
+    slotsFuncionarios: Array.isArray(slotsFuncionarios) ? slotsFuncionarios : [],
+    emailsRevogados: Array.isArray(p.emailsRevogados) ? p.emailsRevogados : [],
+    notificacoesDesvinculacao: Array.isArray(notificacoesDesvinculacao) ? notificacoesDesvinculacao : []
+  };
+  const user = (typeof auth !== 'undefined' && auth) ? auth.currentUser : null;
+  const empresaIdDest = obterEmpresaIdAtiva();
+  if (user && empresaIdDest && user.uid === empresaIdDest) {
+    payload.nomeUsuario = p.nomeUsuario || user.displayName || '';
+    payload.funcaoUsuario = p.funcaoUsuario || 'Proprietário / Gerente';
+    payload.nascimento = p.nascimento || '';
+    payload.empresaId = empresaIdDest;
+    payload.slotId = null;
+  }
+  return payload;
+}
+
+function extrairPayloadIndividualPerfil() {
+  const p = (typeof perfilNegocio !== 'undefined' && perfilNegocio) ? perfilNegocio : {};
+  const user = (typeof auth !== 'undefined' && auth) ? auth.currentUser : null;
+  const empresaIdDest = obterEmpresaIdAtiva();
+  return {
+    nomeLoja: p.nomeLoja || 'Caixa Rápido Móvel Pro',
+    nomeUsuario: p.nomeUsuario || (user ? user.displayName : '') || '',
+    funcaoUsuario: p.funcaoUsuario || 'Operador',
+    tipo: p.tipo || 'PF',
+    ramo: p.ramo || 'Produtos',
+    modoNegocio: p.modoNegocio || 'completo',
+    nascimento: p.nascimento || '',
+    empresaId: empresaIdDest,
+    slotId: p.slotId !== undefined ? p.slotId : null
+  };
+}
+
+function encerrarListenersTempoRealOnda1() {
+  if (unsubscribeProdutos) { unsubscribeProdutos(); unsubscribeProdutos = null; }
+  if (unsubscribeVendas) { unsubscribeVendas(); unsubscribeVendas = null; }
+  if (unsubscribeClientes) { unsubscribeClientes(); unsubscribeClientes = null; }
+  if (unsubscribeSangrias) { unsubscribeSangrias(); unsubscribeSangrias = null; }
+  if (unsubscribeFechamentos) { unsubscribeFechamentos(); unsubscribeFechamentos = null; }
+  if (unsubscribePerfil) { unsubscribePerfil(); unsubscribePerfil = null; }
+}
+
+async function verificarIntegridadeVinculoAtivo() {
   if (eAdminOuSocio()) return true;
   const user = auth.currentUser;
-  if (!user || !perfilNegocio.empresaId) return true;
+  const empresaIdAtivo = obterEmpresaIdAtiva();
+  if (!user || !empresaIdAtivo) return true;
   
   try {
-    let docPatrao = await db.collection("perfis").doc(perfilNegocio.empresaId).get();
+    let docPatrao = await db.collection("perfis").doc(empresaIdAtivo).get();
     if (!docPatrao.exists) {
+      encerrarListenersTempoRealOnda1();
       alert("⚠️ Acesso revogado: A empresa vinculada não foi localizada.");
-      fazerLogoutSeguro();
+      localStorage.clear();
+      auth.signOut().then(() => { window.location.reload(); });
       return false;
     }
     let dadosPatrao = docPatrao.data();
+    const emailUser = (user.email || '').trim().toLowerCase();
+    const listaRevogados = Array.isArray(dadosPatrao.emailsRevogados) ? dadosPatrao.emailsRevogados : [];
+    const estaRevogado = emailUser && listaRevogados.includes(emailUser);
+
+    if (estaRevogado) {
+      encerrarListenersTempoRealOnda1();
+      alert("🚫 Acesso revogado pelo administrador da empresa.");
+      localStorage.clear();
+      auth.signOut().then(() => { window.location.reload(); });
+      return false;
+    }
+
     if (dadosPatrao.slotsFuncionarios && Array.isArray(dadosPatrao.slotsFuncionarios)) {
       // Exige que o slot esteja ATIVO, VINCULADO com o PIN e associado ao UID do usuário
       let meuSlot = dadosPatrao.slotsFuncionarios.find(s => 
         s.ativo && 
         s.vinculado && 
-        ((s.email && s.email.trim().toLowerCase() === user.email.trim().toLowerCase()) || s.userUid === user.uid)
+        s.revogado !== true &&
+        ((s.email && s.email.trim().toLowerCase() === emailUser) || s.userUid === user.uid)
       );
       
       if (!meuSlot) {
+        encerrarListenersTempoRealOnda1();
         alert("🚫 Acesso não autorizado: Você precisa se vincular novamente digitando o PIN numérico fornecido pelo Administrador.");
         localStorage.clear();
-        fazerLogoutSeguro();
+        auth.signOut().then(() => { window.location.reload(); });
         return false;
       }
     }
@@ -961,11 +1039,7 @@ function persistirDadosCompletos() {
   localStorage.setItem('crm_slots_func', JSON.stringify(slotsFuncionarios));
   localStorage.setItem('crm_notif_desv', JSON.stringify(notificacoesDesvinculacao));
   localStorage.setItem('crm_perfil', JSON.stringify(perfilNegocio));
-  const user = auth.currentUser;
-  if (user && eAdminOuSocio()) {
-    let empresaIdDest = perfilNegocio.empresaId || user.uid;
-    db.collection("perfis").doc(empresaIdDest).set({ ...perfilNegocio, slotsFuncionarios: slotsFuncionarios, notificacoesDesvinculacao: notificacoesDesvinculacao }, { merge: true }).catch(()=>{});
-  }
+  
 }
 function iniciarListenersTempoReal(empresaId) {
   if (!empresaId) return;
@@ -1326,7 +1400,7 @@ async function desvincularContaFuncionarioLocalmente() {
           let emailsRevogados = dados.emailsRevogados || [];
 
           arraySlots.forEach(s => {
-            if ((s.email && s.email.trim().toLowerCase() === user.email.trim().toLowerCase()) || s.userId === user.uid) {
+            if ((s.email && s.email.trim().toLowerCase() === user.email.trim().toLowerCase()) || s.userUid === user.uid || s.userId === user.uid) {
               nomeDesv = s.nome || nomeDesv;
               
               let emailBloq = (user.email || s.email || '').trim().toLowerCase();
@@ -1337,6 +1411,7 @@ async function desvincularContaFuncionarioLocalmente() {
               // Zeramento visual do slot (apaga nome e e-mail no painel do Patrão)
               s.nome = "";
               s.email = "";
+              s.userUid = "";
               s.userId = "";
               s.ativo = false;
               s.vinculado = false;
@@ -1364,6 +1439,7 @@ async function desvincularContaFuncionarioLocalmente() {
       }
     }
     
+    encerrarListenersTempoRealOnda1();
     localStorage.clear();
     alert("✅ Desvinculação concluída com sucesso. Dados locais zerados!");
     auth.signOut().then(() => { window.location.reload(); });
@@ -1468,31 +1544,54 @@ function renderizarListaSlotsFuncionariosUnificada() {
     </div>
   `).join('');
 }
-function salvarSlotFuncionario(index) {
+async function salvarSlotFuncionario(index) {
+  if (!eAdminOuSocio()) {
+    alert("⚠️ Apenas Administradores ou Sócios podem gerenciar membros da equipe.");
+    return;
+  }
+
   const nome = document.getElementById(`slot-nome-${index}`).value.trim();
   const email = document.getElementById(`slot-email-${index}`).value.trim().toLowerCase();
   const pin = document.getElementById(`slot-pin-${index}`).value.trim();
   const funcao = document.getElementById(`slot-funcao-${index}`).value;
   const nascimento = document.getElementById(`slot-nascimento-${index}`) ? document.getElementById(`slot-nascimento-${index}`).value : '';
-  
-  if (!eAdminOuSocio() && (funcao === 'Gerente' || funcao === 'Sócio')) {
-    alert("⚠️ Apenas Administradores ou Sócios podem nomear novos Gerentes ou Sócios.");
-    return;
-  }
 
   if (!nome || !email || !pin || pin.length < 4) {
     alert("Preencha o nome, e-mail válido e um PIN numérico (mín. 4 dígitos).");
     return;
   }
 
+  // Validação de unicidade de e-mail/PIN entre slots ativos da empresa
+  const duplicado = slotsFuncionarios.some((s, idx) =>
+    idx !== index &&
+    s &&
+    s.ativo === true &&
+    s.revogado !== true &&
+    ((s.email && s.email.trim().toLowerCase() === email) || (s.pin && String(s.pin).trim() === pin))
+  );
+  if (duplicado) {
+    alert("⚠️ Já existe outro membro ativo com este mesmo e-mail ou PIN nesta empresa.");
+    return;
+  }
+
+  const user = auth.currentUser;
+  const empresaIdDest = obterEmpresaIdAtiva();
+  if (!user || !empresaIdDest) {
+    alert("❌ Não foi possível identificar a empresa ativa. Faça login novamente.");
+    return;
+  }
+
   // Desbloqueia o e-mail da lista de revogados caso esteja a recontratar o funcionário
-  let emailsRevogados = perfilNegocio.emailsRevogados || [];
+  let emailsRevogados = Array.isArray(perfilNegocio.emailsRevogados) ? [...perfilNegocio.emailsRevogados] : [];
   if (emailsRevogados.includes(email)) {
     emailsRevogados = emailsRevogados.filter(e => e !== email);
     perfilNegocio.emailsRevogados = emailsRevogados;
   }
 
-  // Preenche o slot ativo e desliga a marca de revogado
+  const slotAnterior = slotsFuncionarios[index] ? { ...slotsFuncionarios[index] } : null;
+  const mesmoColaborador = slotAnterior && slotAnterior.email && slotAnterior.email.trim().toLowerCase() === email;
+
+  // Preenche o slot ativo no documento mestre da empresa
   slotsFuncionarios[index] = {
     id: index + 1,
     nome: nome,
@@ -1501,33 +1600,49 @@ function salvarSlotFuncionario(index) {
     funcao: funcao,
     nascimento: nascimento,
     ativo: true,
-    vinculado: false,
+    vinculado: mesmoColaborador ? Boolean(slotAnterior.vinculado) : false,
     revogado: false,
-    userUid: slotsFuncionarios[index]?.userUid || ""
+    userUid: mesmoColaborador ? (slotAnterior.userUid || "") : ""
   };
 
-  persistirDadosCompletos();
-
-  const user = auth.currentUser;
-  if (user && eAdminOuSocio()) {
-    db.collection("perfis").doc(user.uid).set({ 
-      ...perfilNegocio, 
+  try {
+    await db.collection("perfis").doc(empresaIdDest).set({
       slotsFuncionarios: slotsFuncionarios,
-      emailsRevogados: emailsRevogados 
-    }, { merge: true }).catch(()=>{});
-  }
+      emailsRevogados: emailsRevogados
+    }, { merge: true });
 
-  renderizarListaSlotsFuncionariosUnificada();
-  alert(`✅ Membro ${nome} (${funcao}) salvo com sucesso!`);
+    persistirDadosCompletos();
+    renderizarListaSlotsFuncionariosUnificada();
+    alert(`✅ Membro ${nome} (${funcao}) salvo com sucesso!`);
+  } catch (err) {
+    console.error("[Onda 1] Erro ao salvar slot de funcionário:", err);
+    if (slotAnterior) slotsFuncionarios[index] = slotAnterior;
+    alert("❌ Erro ao salvar membro na nuvem: " + err.message);
+  }
 }
 
-function desligarSlotFuncionario(index) {
+async function desligarSlotFuncionario(index) {
+  if (!eAdminOuSocio()) {
+    alert("⚠️ Apenas Administradores ou Sócios podem revogar acessos da equipe.");
+    return;
+  }
+
   let nomeFunc = slotsFuncionarios[index].nome || `Membro ${index+1}`;
   let emailFunc = (slotsFuncionarios[index].email || '').trim().toLowerCase();
 
   if (confirm(`Deseja realmente desativar ${nomeFunc}? O acesso será revogado imediatamente.`)) {
+    const user = auth.currentUser;
+    const empresaIdDest = obterEmpresaIdAtiva();
+    if (!user || !empresaIdDest) {
+      alert("❌ Não foi possível identificar a empresa ativa.");
+      return;
+    }
+
+    const slotAnterior = slotsFuncionarios[index] ? { ...slotsFuncionarios[index] } : null;
+    const revogadosAnteriores = Array.isArray(perfilNegocio.emailsRevogados) ? [...perfilNegocio.emailsRevogados] : [];
+
     // Registra o e-mail na lista de bloqueados da empresa antes de limpar o slot
-    let emailsRevogados = perfilNegocio.emailsRevogados || [];
+    let emailsRevogados = [...revogadosAnteriores];
     if (emailFunc && !emailsRevogados.includes(emailFunc)) {
       emailsRevogados.push(emailFunc);
       perfilNegocio.emailsRevogados = emailsRevogados;
@@ -1547,19 +1662,21 @@ function desligarSlotFuncionario(index) {
       userUid: "" 
     };
 
-    persistirDadosCompletos();
-
-    const user = auth.currentUser;
-    if (user && eAdminOuSocio()) {
-      db.collection("perfis").doc(user.uid).set({ 
-        ...perfilNegocio, 
+    try {
+      await db.collection("perfis").doc(empresaIdDest).set({ 
         slotsFuncionarios: slotsFuncionarios,
         emailsRevogados: emailsRevogados 
-      }, { merge: true }).catch(()=>{});
-    }
+      }, { merge: true });
 
-    renderizarListaSlotsFuncionariosUnificada();
-    alert("✅ Acesso do colaborador revogado com sucesso e slot liberado!");
+      persistirDadosCompletos();
+      renderizarListaSlotsFuncionariosUnificada();
+      alert("✅ Acesso do colaborador revogado com sucesso e slot liberado!");
+    } catch (err) {
+      console.error("[Onda 1] Erro ao desligar slot de funcionário:", err);
+      if (slotAnterior) slotsFuncionarios[index] = slotAnterior;
+      perfilNegocio.emailsRevogados = revogadosAnteriores;
+      alert("❌ Erro ao revogar acesso na nuvem: " + err.message);
+    }
   }
 }
 function abrirModalDespesas() {
@@ -2074,16 +2191,24 @@ async function verificarCodigoVinculoEmTempoRealCadastro() {
   }
 
   try {
-    let snapshot = await db.collection("perfis").get();
+    // Consulta filtrada aos documentos raiz de empresas (evita baixar documentos individuais de colaboradores)
+    let snapshot = await db.collection("perfis").where("slotId", "==", null).get();
+    if (snapshot.empty) {
+      snapshot = await db.collection("perfis").where("tipo", "in", ["PF", "MEI", "ME"]).get();
+    }
+
     let patraoEncontrado = null;
     let empresaIdReal = '';
     let slotMatch = null;
     let revogadoMatch = false;
 
     snapshot.forEach(doc => {
-      let dados = doc.data();
-      let arraySlots = dados.slotsFuncionarios || [];
-      let emailsRevogados = dados.emailsRevogados || [];
+      let dados = doc.data() || {};
+      // Ignora documentos de colaboradores vinculados caso retornem no fallback legado
+      if (dados.empresaId && dados.empresaId !== doc.id) return;
+
+      let arraySlots = Array.isArray(dados.slotsFuncionarios) ? dados.slotsFuncionarios : [];
+      let emailsRevogados = Array.isArray(dados.emailsRevogados) ? dados.emailsRevogados : [];
 
       // 1. PRIORIDADE: Verifica se o Patrão criou/reativou um Slot válido com este PIN
       let sAtivo = arraySlots.find(item =>
@@ -2094,9 +2219,18 @@ async function verificarCodigoVinculoEmTempoRealCadastro() {
       );
 
       if (sAtivo) {
-        patraoEncontrado = dados;
+        patraoEncontrado = {
+          nomeLoja: dados.nomeLoja || "Loja Vinculada",
+          tipo: dados.tipo || "PF",
+          ramo: dados.ramo || "Produtos",
+          modoNegocio: dados.modoNegocio || "completo"
+        };
         empresaIdReal = doc.id;
-        slotMatch = sAtivo;
+        slotMatch = {
+          id: sAtivo.id,
+          nome: sAtivo.nome || "Membro",
+          funcao: sAtivo.funcao || "Operador"
+        };
       } else {
         // 2. SE NÃO HÁ SLOT ATIVO: Checa se o e-mail está na lista de revogados
         if (emailsRevogados.includes(emaillimpo)) {
@@ -2343,27 +2477,34 @@ async function concluirVinculoUsuarioAutenticado(user) {
   emProcessoDeCadastro = true;
   let uidGerado = user.uid;
   let empresaIdVinculo = cadastroTemp.empresaPatraoInfo ? cadastroTemp.empresaPatraoInfo.empresaId : uidGerado;
+  let refEmpresa = null;
+  let slotsAnterioresBackup = null;
+  let slotReivindicado = false;
   
   try {
     if (cadastroTemp.empresaPatraoInfo) {
-      let ref = db.collection("perfis").doc(empresaIdVinculo);
-      let snap = await ref.get();
-      if (snap.exists) {
-        let dados = snap.data();
-        if (dados.slotsFuncionarios && Array.isArray(dados.slotsFuncionarios)) {
-          dados.slotsFuncionarios.forEach(s => {
-            if (s.id === cadastroTemp.empresaPatraoInfo.slotId) {
-              s.userUid = uidGerado;
-              s.email = user.email.trim().toLowerCase();
-              s.ativo = true;
-              s.vinculado = true;
-              s.dispositivo = obterInfoDispositivoAtual();
-              s.ultimoAcesso = new Date().toLocaleDateString('pt-BR') + ' às ' + new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
-            }
-          });
-          slotsFuncionarios = dados.slotsFuncionarios;
-          await ref.update({ slotsFuncionarios: slotsFuncionarios });
+      refEmpresa = db.collection("perfis").doc(empresaIdVinculo);
+      let snap = await refEmpresa.get();
+      if (!snap.exists) {
+        throw new Error("A empresa informada para vínculo não foi encontrada.");
+      }
+      let dados = snap.data();
+      if (dados.slotsFuncionarios && Array.isArray(dados.slotsFuncionarios)) {
+        slotsAnterioresBackup = JSON.parse(JSON.stringify(dados.slotsFuncionarios));
+        let slotAlvo = dados.slotsFuncionarios.find(s => s.id === cadastroTemp.empresaPatraoInfo.slotId);
+        if (!slotAlvo || slotAlvo.revogado === true || (slotAlvo.vinculado === true && slotAlvo.userUid && slotAlvo.userUid !== uidGerado)) {
+          throw new Error("Esta vaga já foi ocupada por outro usuário ou teve o acesso revogado.");
         }
+        slotAlvo.userUid = uidGerado;
+        slotAlvo.email = user.email.trim().toLowerCase();
+        slotAlvo.ativo = true;
+        slotAlvo.vinculado = true;
+        slotAlvo.dispositivo = obterInfoDispositivoAtual();
+        slotAlvo.ultimoAcesso = new Date().toLocaleDateString('pt-BR') + ' às ' + new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+
+        slotsFuncionarios = dados.slotsFuncionarios;
+        await refEmpresa.update({ slotsFuncionarios: slotsFuncionarios });
+        slotReivindicado = true;
       }
       await puxarDadosIniciaisDaEmpresa(empresaIdVinculo);
     }
@@ -2384,15 +2525,22 @@ async function concluirVinculoUsuarioAutenticado(user) {
     if (user) {
       await user.updateProfile({ displayName: perfilNegocio.nomeUsuario }).catch(()=>{});
     }
-    
+
+    const payloadDestino = (uidGerado === empresaIdVinculo)
+      ? extrairPayloadCorporativoPerfil()
+      : extrairPayloadIndividualPerfil();
+
+    await db.collection("perfis").doc(uidGerado).set(payloadDestino, { merge: true });
     persistirDadosCompletos();
-    await db.collection("perfis").doc(uidGerado).set(perfilNegocio, { merge: true });
     iniciarListenersTempoReal(empresaIdVinculo);
     
     emProcessoDeCadastro = false;
     switchTab('inicio');
     alert("🎉 Cadastro/Vínculo concluído com sucesso!");
   } catch (err) {
+    if (slotReivindicado && refEmpresa && slotsAnterioresBackup) {
+      await refEmpresa.update({ slotsFuncionarios: slotsAnterioresBackup }).catch(()=>{});
+    }
     emProcessoDeCadastro = false;
     alert("Erro ao gravar perfil: " + err.message);
   }
@@ -2734,7 +2882,7 @@ function openModalAjuda() {
 function closeModalAjuda() {
   document.getElementById('modal-ajuda').classList.add('hidden');
 }
-function salvarPerfilNegocio(e) {
+async function salvarPerfilNegocio(e) {
   e.preventDefault();
   const novoNome = document.getElementById('perfil-nome-usuario').value.trim();
   const elNasc = document.getElementById('perfil-nascimento');
@@ -2748,16 +2896,29 @@ function salvarPerfilNegocio(e) {
     perfilNegocio.ramo = document.getElementById('perfil-ramo').value;
   }
   
-  persistirDadosCompletos();
   const user = auth.currentUser;
-  if (user) {
-    user.updateProfile({ displayName: novoNome });
-    db.collection("perfis").doc(user.uid).set(perfilNegocio, { merge: true });
+  const empresaIdDest = obterEmpresaIdAtiva();
+
+  try {
+    if (user) {
+      await user.updateProfile({ displayName: novoNome }).catch(()=>{});
+      // Persiste atributos pessoais no documento individual do usuário autenticado
+      await db.collection("perfis").doc(user.uid).set(extrairPayloadIndividualPerfil(), { merge: true });
+
+      // Persiste atributos corporativos da loja no documento mestre da empresa (apenas gestão autorizada)
+      if (eAdminOuSocio() && empresaIdDest) {
+        await db.collection("perfis").doc(empresaIdDest).set(extrairPayloadCorporativoPerfil(), { merge: true });
+      }
+    }
+    persistirDadosCompletos();
+    closeModalPerfil();
+    renderAba();
+    verificarEExibirAniversarianteTelaCheia();
+    alert("✅ Perfil atualizado com sucesso!");
+  } catch (err) {
+    console.error("[Onda 1] Erro ao salvar perfil:", err);
+    alert("❌ Erro ao salvar perfil na nuvem: " + err.message);
   }
-  closeModalPerfil();
-  renderAba();
-  verificarEExibirAniversarianteTelaCheia();
-  alert("✅ Perfil atualizado com sucesso!");
 }
 function fazerLogoutSeguro() {
   if (confirm("Deseja realmente sair da sessão?")) {
@@ -4710,12 +4871,33 @@ function exportarBackupCSV() {
   link.click();
   document.body.removeChild(link);
 }
-function sincronizarNuvemManual() {
+async function sincronizarNuvemManual() {
   const user = auth.currentUser;
-  if (user) {
-    db.collection("perfis").doc(user.uid).set(perfilNegocio, { merge: true });
+  if (!user) {
+    alert("Faça login.");
+    return;
+  }
+  const empresaIdDest = obterEmpresaIdAtiva();
+  try {
+    // 1. Atualiza o documento individual do usuário autenticado
+    await db.collection("perfis").doc(user.uid).set(extrairPayloadIndividualPerfil(), { merge: true });
+
+    // 2. Apenas Administrador ou Sócio sincroniza estado corporativo no documento mestre da empresa
+    if (eAdminOuSocio() && empresaIdDest) {
+      await db.collection("perfis").doc(empresaIdDest).set(extrairPayloadCorporativoPerfil(), { merge: true });
+    }
+
+    // 3. Reconcilia estado local com os dados mais recentes da empresa
+    if (empresaIdDest) {
+      await puxarDadosIniciaisDaEmpresa(empresaIdDest);
+    }
+    persistirDadosCompletos();
+    renderAba();
     alert("✅ Sincronizado!");
-  } else alert("Faça login.");
+  } catch (err) {
+    console.error("[Onda 1] Erro na sincronização manual:", err);
+    alert("❌ Erro ao sincronizar com a nuvem: " + err.message);
+  }
 }
 auth.onAuthStateChanged(async (user) => {
   // Se o aplicativo estiver no meio de um processo de vínculo ou cadastro de ADM,

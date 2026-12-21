@@ -2117,7 +2117,7 @@ db.collection("empresas").doc(empresaId).collection("despesas").onSnapshot((snap
   let despCarregadas = [];
   snapshot.forEach(doc => despCarregadas.push(doc.data()));
   despesasFixas = despCarregadas;
-  persistirDadosCompletos();
+  localStorage.setItem('crm_despesas', JSON.stringify(despesasFixas));
   if (typeof renderizarListaDespesasModal === 'function') {
     renderizarListaDespesasModal();
   }
